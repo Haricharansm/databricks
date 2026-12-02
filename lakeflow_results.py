@@ -50,7 +50,8 @@ def result_bindings(root):
     return plan
 
 
-def output_code(queries,outputs,task_key):
+def output_code(queries,outputs,task_key,target="databricks"):
+    if target not in ("databricks","fabric"):raise ValueError("Unknown output runtime.")
     if len(queries)!=1:raise ValueError('Single-row bindings require exactly one static SELECT query.')
     read_query(queries[0])
     config=[dict(o,task_value_key='ssis_'+re.sub(r'[^A-Za-z0-9_]+','_',o['variable'])) for o in outputs]
@@ -83,5 +84,8 @@ print("Published SSIS task values:", _lf_values)
 import json as _lf_json
 dbutils.notebook.exit(_lf_json.dumps({{"crosslake_task_values": _lf_values}}))
 '''.format(query=repr(queries[0]),bindings=repr(config))
+    if target == "fabric":
+        code = code[:code.index('for _lf_key, _lf_value in _lf_values.items():')] + 'import json as _lf_json\nnotebookutils.notebook.exit(_lf_json.dumps({"crosslake_task_values": _lf_values}))\n'
+        code = code.replace('as Databricks task values.', 'as Fabric notebook exit evidence.')
     evidence=[dict(o,producer_task_key=task_key) for o in config]
     return code,evidence

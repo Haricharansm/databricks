@@ -632,3 +632,42 @@ for two related packages, repeated SQL, an explicit BusinessDate input, optional
 procedure assessment, logging, scheduler handoff and synthetic golden results.
 These scenarios are tested locally with fixtures and installed conversion engines;
 customer scheduling and live Databricks behavior need tenant-specific testing.
+
+
+## Microsoft Fabric (export and manual sandbox validation)
+
+Crosslake now has a separate **Build → Fabric studio** (`#fabric`). Existing
+Databricks/Lakeflow profiles and deployment remain separate. Supported SSIS static
+Execute SQL tasks reuse converted Spark SQL as an intermediate and become Fabric
+Lakehouse `.ipynb` notebooks. Flat success/AND dependencies become Data Factory
+Notebook activities. Single-row Int32/Int64 outputs use `notebookutils.notebook.exit`
+JSON instead of Databricks task values. Notebook parameters use a tagged parameter
+cell; review gates always default to the string `"false"`.
+
+Demo: convert `samples/lakeflow/ProductPackage/ProductPackage.dtsx`, inspect code,
+then select the saved run and open Fabric studio. Enter actual workspace/Lakehouse
+UUIDs and name; choose a **schema-enabled Lakehouse** and create `dbo`. Save the
+Fabric mapping and preview. Download/import notebooks into Fabric, verify their
+Lakehouse attachment and SQL compatibility, then enter imported notebook IDs using
+the generated task keys. Approve source reviews in Runs & reviews, reload/save the
+Fabric profile, and preview again. A fully mapped, approved run exports
+`pipeline-content.json`; otherwise it exports `pipeline-template.json` with mapping
+instructions. Create/import the pipeline in Fabric and explicitly enable reviewed
+notebook parameters before a sandbox run. Inspect output JSON; compare exported
+Fabric results against source snapshots in Validation workbench.
+
+The complete selected run is blocked if any task is unsupported. Input bindings,
+output consumers, procedures, data flows, scripts, nested containers, conditional
+branches, project parameters and Databricks-specific SQL need explicit rewrite.
+Fabric compatibility is a separate review; Databricks review or execution does not
+prove it. No resources are deployed by this feature. No Fabric credentials are
+stored. No schedules, live Fabric API execution/monitoring, automated Fabric golden
+queries, application master pipelines, Warehouse T-SQL or Dataflow Gen2 are provided.
+Actual Fabric import and execution require a capacity-backed customer workspace and
+have not been verified by the local regression suite. Do not advertise those
+capabilities as automated or validated.
+
+References: [Notebook activity](https://learn.microsoft.com/en-us/fabric/data-factory/notebook-activity),
+[notebook authoring/import](https://learn.microsoft.com/en-us/fabric/data-engineering/author-execute-notebook),
+[NotebookUtils](https://learn.microsoft.com/en-us/fabric/data-engineering/notebook-utilities),
+[pipeline REST API](https://learn.microsoft.com/en-us/fabric/data-factory/pipeline-rest-api).

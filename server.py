@@ -17,6 +17,7 @@ from databricks_settings import DatabricksSettings
 from deploy import DeployService
 from accelerator import Toolkit
 from lakeflow import LakeflowService
+from fabric import FabricService
 from insights import InsightsService
 from automation import AutomationService
 from lakeflow_live import LakeflowLive
@@ -32,6 +33,7 @@ class AppServer(ThreadingHTTPServer):
         self.deploy=DeployService(self.databricks,self.runs)
         self.toolkit=Toolkit(self.runs,self.databricks)
         self.lakeflow=LakeflowService(self.runs)
+        self.fabric=FabricService(self.runs)
         self.insights=InsightsService(self.runs)
         self.applications=ApplicationService(self.runs,self.lakeflow)
         self.automation=AutomationService(self.runs,self.databricks,packager=self.toolkit.package)
@@ -78,6 +80,8 @@ class Handler(SimpleHTTPRequestHandler):
             if insights:return self.respond(200,self.server.insights.export(insights.group(1)) if insights.group(2) else self.server.insights.get(insights.group(1)))
             live=re.fullmatch(r'/api/runs/([a-f0-9]{32})/lakeflow/live(?:/([a-f0-9]{32}))?',path)
             if live:return self.respond(200,self.server.lakeflow_live.status(*live.groups()) if live.group(2) else self.server.lakeflow_live.history(live.group(1)))
+            fabric=re.fullmatch(r'/api/runs/([a-f0-9]{32})/fabric(/bundle)?',path)
+            if fabric:return self.respond(200,self.server.fabric.generate(fabric.group(1)) if fabric.group(2) else self.server.fabric.get(fabric.group(1)))
             lakeflow=re.fullmatch(r'/api/runs/([a-f0-9]{32})/lakeflow(/bundle)?',path)
             if lakeflow:return self.respond(200,self.server.lakeflow.generate(lakeflow.group(1)) if lakeflow.group(2) else self.server.lakeflow.get(lakeflow.group(1)))
             if path=='/api/toolkit/checks':return self.respond(200,self.server.toolkit.checks())
@@ -110,7 +114,7 @@ class Handler(SimpleHTTPRequestHandler):
         except ValueError as exc:return self.respond(400,{'error':str(exc)})
         if self.path == '/api/health':
             return self.respond(200, engine_status())
-        if urlsplit(self.path).path not in ('/', '/index.html', '/app.js', '/monitor.js', '/validation.js', '/databricks.js', '/deploy.js', '/toolkit.js', '/lakeflow.js', '/insights.js', '/automation.js', '/navigation.js', '/lakeflow-live.js', '/applications.js', '/style.css'):
+        if urlsplit(self.path).path not in ('/', '/index.html', '/app.js', '/monitor.js', '/validation.js', '/databricks.js', '/deploy.js', '/toolkit.js', '/lakeflow.js', '/insights.js', '/automation.js', '/navigation.js', '/lakeflow-live.js', '/applications.js', '/fabric.js', '/style.css'):
             return self.respond(404, {'error': 'Not found'})
         super().do_GET()
 
@@ -141,6 +145,8 @@ class Handler(SimpleHTTPRequestHandler):
             live=re.fullmatch(r'/api/runs/([a-f0-9]{32})/lakeflow/live/(preview|deploy|run|cancel|refresh_remote)',self.path)
             if live:
                 run_id,action=live.groups();return self.respond(202 if action in ('deploy','run') else 200,self.server.lakeflow_live.preview(run_id) if action=='preview' else getattr(self.server.lakeflow_live,action)(run_id,payload))
+            fabric=re.fullmatch(r'/api/runs/([a-f0-9]{32})/fabric',self.path)
+            if fabric:return self.respond(200,self.server.fabric.save(fabric.group(1),payload))
             lakeflow=re.fullmatch(r'/api/runs/([a-f0-9]{32})/lakeflow',self.path)
             if lakeflow:return self.respond(200,self.server.lakeflow.save(lakeflow.group(1),payload))
             toolkit=re.fullmatch(r'/api/runs/([a-f0-9]{32})/toolkit/(dependencies|query|attach|refresh)',self.path)
