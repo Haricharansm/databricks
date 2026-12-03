@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 import zipfile
+from cloud_hosting import authorized, validate_hosting
 from core import MAX_BYTES, assess, convert, engine_status, validate_files
 
 from monitoring import RunService, Conflict
@@ -27,6 +28,7 @@ ROOT = Path(__file__).parent
 
 class AppServer(ThreadingHTTPServer):
     def __init__(self,address,handler,run_service=None):
+        validate_hosting(address[0])
         super().__init__(address,handler)
         self.runs=run_service or RunService(os.environ.get("MIGRATION_DB_PATH",str(ROOT/".data"/"migration.sqlite3")))
         self.databricks=DatabricksSettings(self.runs)
@@ -64,9 +66,16 @@ class Handler(SimpleHTTPRequestHandler):
         allowed={f'127.0.0.1:{port}',f'localhost:{port}',f'[::1]:{port}'}
         if port==80:allowed.update(('127.0.0.1','localhost','[::1]'))
         allowed.update(value.strip().lower() for value in os.environ.get('ACCELERATOR_ALLOWED_HOSTS','').split(',') if value.strip())
+        if os.environ.get('CROSSLAKE_HOSTING_MODE')=='azure-appliance':allowed.add(urlsplit(os.environ.get('CROSSLAKE_PUBLIC_ORIGIN','')).netloc.lower())
         return self.headers.get('Host','').lower() in allowed
 
+    def do_HEAD(self):
+        if not authorized(self.headers):return self.respond(403,{"error":"Authenticated proxy access required."})
+        if urlsplit(self.path).path not in ("/", "/index.html", "/style.css"):return self.respond(404,{"error":"Not found"})
+        super().do_HEAD()
+
     def do_GET(self):
+        if not authorized(self.headers):return self.respond(403,{"error":"Authenticated proxy access required."})
         path=urlsplit(self.path).path
         if path.startswith('/api/') and not self.trusted_api_host():return self.respond(403,{'error':'Untrusted API Host header.'})
         try:
@@ -119,6 +128,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
+        if not authorized(self.headers):return self.respond(403,{"error":"Authenticated proxy access required."})
         if self.path.startswith('/api/') and not self.trusted_api_host():return self.respond(403,{'error':'Untrusted API Host header.'})
         # Fetch uses application/json and a custom header: reject cross-origin form submissions.
         if self.headers.get('Content-Type', '').split(';')[0] != 'application/json' or self.headers.get('X-Accelerator-Request') != '1':

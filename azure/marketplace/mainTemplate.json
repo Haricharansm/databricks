@@ -1,0 +1,540 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "adminUsername": {
+      "type": "string",
+      "metadata": {
+        "description": "Customer VM administrative account."
+      },
+      "defaultValue": "crosslakeadmin",
+      "minLength": 3,
+      "maxLength": 32
+    },
+    "location": {
+      "type": "string",
+      "metadata": {
+        "description": "Azure region for every resource."
+      },
+      "defaultValue": "[resourceGroup().location]"
+    },
+    "dnsLabel": {
+      "type": "string",
+      "metadata": {
+        "description": "Globally unique regional DNS label for the Crosslake HTTPS endpoint."
+      },
+      "minLength": 3,
+      "maxLength": 45
+    },
+    "appImage": {
+      "type": "string",
+      "metadata": {
+        "description": "Publisher-approved public linux/amd64 container image pinned as registry/repository@sha256:digest. No floating tags."
+      },
+      "minLength": 75
+    },
+    "clientId": {
+      "type": "string",
+      "metadata": {
+        "description": "Single-tenant confidential Entra application client UUID."
+      },
+      "minLength": 36,
+      "maxLength": 36
+    },
+    "clientSecret": {
+      "type": "securestring",
+      "metadata": {
+        "description": "Entra application client secret; placed in Key Vault, never in customData or template outputs."
+      },
+      "minLength": 10
+    },
+    "operatorGroupId": {
+      "type": "string",
+      "metadata": {
+        "description": "Entra security group UUID authorized to operate this shared customer workspace. Configure groups claims on the app registration."
+      },
+      "minLength": 36,
+      "maxLength": 36
+    },
+    "sshPublicKey": {
+      "type": "string",
+      "metadata": {
+        "description": "Customer-controlled SSH public key. No public SSH network rule is created."
+      },
+      "minLength": 80
+    },
+    "vmSize": {
+      "type": "string",
+      "metadata": {
+        "description": "Single-node appliance size."
+      },
+      "defaultValue": "Standard_D2s_v5",
+      "allowedValues": [
+        "Standard_D2s_v5",
+        "Standard_D4s_v5"
+      ]
+    },
+    "dataDiskSizeGB": {
+      "type": "int",
+      "metadata": {
+        "description": "Persistent ext4 managed data disk; retained on VM deletion."
+      },
+      "defaultValue": 128,
+      "minValue": 128,
+      "maxValue": 1024
+    }
+  },
+  "variables": {
+    "suffix": "[uniqueString(resourceGroup().id)]",
+    "vmName": "[concat('crosslake-',variables('suffix'))]",
+    "vaultName": "[concat('clkv',variables('suffix'))]",
+    "storageName": "[concat('clbackup',variables('suffix'))]",
+    "vnetName": "[concat('cl-vnet-',variables('suffix'))]",
+    "nsgName": "[concat('cl-nsg-',variables('suffix'))]",
+    "pipName": "[concat('cl-ip-',variables('suffix'))]",
+    "nicName": "[concat('cl-nic-',variables('suffix'))]",
+    "dataDiskName": "[concat('cl-data-',variables('suffix'))]",
+    "hostname": "[concat(parameters('dnsLabel'),'.',parameters('location'),'.cloudapp.azure.com')]",
+    "config": {
+      "hostname": "[variables('hostname')]",
+      "vaultName": "[variables('vaultName')]",
+      "storageAccount": "[variables('storageName')]",
+      "tenantId": "[subscription().tenantId]",
+      "clientId": "[parameters('clientId')]",
+      "operatorGroupId": "[parameters('operatorGroupId')]",
+      "appImage": "[parameters('appImage')]",
+      "proxyImage": "quay.io/oauth2-proxy/oauth2-proxy@sha256:c3415e8660af553f5e18f5d90db050614c02493c0ac6260ac59442f6d9b12048",
+      "caddyImage": "docker.io/library/caddy@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b"
+    },
+    "cloudInit": "[concat('#cloud-config\npackage_update: true\npackage_upgrade: true\npackages:\n  - docker.io\n  - python3\n  - ca-certificates\n  - unattended-upgrades\nwrite_files:\n  - path: /etc/crosslake/bootstrap.py\n    permissions: \"0600\"\n    owner: root:root\n    encoding: b64\n    content: IiIiSWRlbXBvdGVudCBzaW5nbGUtbm9kZSBBenVyZSBhcHBsaWFuY2UgYm9vdHN0cmFwOyBubyBlbWJlZGRlZCBjcmVkZW50aWFscy4iIiIKaW1wb3J0IGJhc2U2NAppbXBvcnQganNvbgppbXBvcnQgb3MKZnJvbSBwYXRobGliIGltcG9ydCBQYXRoCmltcG9ydCByZQppbXBvcnQgc2VjcmV0cwppbXBvcnQgc3VicHJvY2VzcwppbXBvcnQgdGltZQppbXBvcnQgdXJsbGliLmVycm9yCmltcG9ydCB1cmxsaWIucGFyc2UKaW1wb3J0IHVybGxpYi5yZXF1ZXN0CmZyb20gdXVpZCBpbXBvcnQgVVVJRAoKUk9PVD1QYXRoKCcvZXRjL2Nyb3NzbGFrZScpCkRBVEE9UGF0aCgnL3Zhci9saWIvY3Jvc3NsYWtlJykKCgpkZWYgY29tbWFuZCgqYXJncyk6cmV0dXJuIHN1YnByb2Nlc3MucnVuKGFyZ3MsY2hlY2s9VHJ1ZSxzdGRvdXQ9c3VicHJvY2Vzcy5ERVZOVUxMKS5yZXR1cm5jb2RlCgoKZGVmIHdyaXRlKHBhdGgsY29udGVudCxtb2RlPTBvNjAwKToKICAgIHBhdGg9UGF0aChwYXRoKTtwYXRoLnBhcmVudC5ta2RpcihwYXJlbnRzPVRydWUsZXhpc3Rfb2s9VHJ1ZSkKICAgIHBhdGgud3JpdGVfdGV4dChjb250ZW50KTtwYXRoLmNobW9kKG1vZGUpCgoKZGVmIGlkZW50aXR5X3Rva2VuKHJlc291cmNlKToKICAgIHJlcT11cmxsaWIucmVxdWVzdC5SZXF1ZXN0KCdodHRwOi8vMTY5LjI1NC4xNjkuMjU0L21ldGFkYXRhL2lkZW50aXR5L29hdXRoMi90b2tlbj9hcGktdmVyc2lvbj0yMDE4LTAyLTAxJnJlc291cmNlPScrdXJsbGliLnBhcnNlLnF1b3RlKHJlc291cmNlLHNhZmU9JycpLGhlYWRlcnM9eydNZXRhZGF0YSc6J3RydWUnfSkKICAgIHdpdGggdXJsbGliLnJlcXVlc3QudXJsb3BlbihyZXEsdGltZW91dD0xNSkgYXMgcmVzcG9uc2U6cmV0dXJuIGpzb24ubG9hZChyZXNwb25zZSlbJ2FjY2Vzc190b2tlbiddCgoKZGVmIHZhdWx0X3NlY3JldCh2YXVsdCxuYW1lKToKICAgICMgUm9sZSBwcm9wYWdhdGlvbiBpcyBhc3luY2hyb25vdXMuIE5ldmVyIHByaW50IHRva2VucyBvciByZXNwb25zZSBib2RpZXMuCiAgICBmb3IgYXR0ZW1wdCBpbiByYW5nZSg2MCk6CiAgICAgICAgdHJ5OgogICAgICAgICAgICByZXE9dXJsbGliLnJlcXVlc3QuUmVxdWVzdCgnaHR0cHM6Ly8nK3ZhdWx0KycudmF1bHQuYXp1cmUubmV0L3NlY3JldHMvJytuYW1lKyc/YXBpLXZlcnNpb249Ny40JyxoZWFkZXJzPXsnQXV0aG9yaXphdGlvbic6J0JlYXJlciAnK2lkZW50aXR5X3Rva2VuKCdodHRwczovL3ZhdWx0LmF6dXJlLm5ldCcpfSkKICAgICAgICAgICAgd2l0aCB1cmxsaWIucmVxdWVzdC51cmxvcGVuKHJlcSx0aW1lb3V0PTE1KSBhcyByZXNwb25zZTpyZXR1cm4ganNvbi5sb2FkKHJlc3BvbnNlKVsndmFsdWUnXQogICAgICAgIGV4Y2VwdCAodXJsbGliLmVycm9yLlVSTEVycm9yLEtleUVycm9yKToKICAgICAgICAgICAgaWYgYXR0ZW1wdD09NTk6cmFpc2UgUnVudGltZUVycm9yKCdLZXkgVmF1bHQgc2VjcmV0IGlzIHVuYXZhaWxhYmxlOyBjaGVjayBpZGVudGl0eSByb2xlIHByb3BhZ2F0aW9uIGFuZCB2YXVsdCBuZXR3b3JraW5nLicpIGZyb20gTm9uZQogICAgICAgICAgICB0aW1lLnNsZWVwKDEwKQoKCmRlZiB2YWxpZGF0ZShjb25maWcpOgogICAgZm9yIG5hbWUgaW4gKCd0ZW5hbnRJZCcsJ2NsaWVudElkJywnb3BlcmF0b3JHcm91cElkJyk6CiAgICAgICAgdHJ5OmNvbmZpZ1tuYW1lXT1zdHIoVVVJRChjb25maWcuZ2V0KG5hbWUsJycpKSkKICAgICAgICBleGNlcHQgVmFsdWVFcnJvcjpyYWlzZSBWYWx1ZUVycm9yKCdJbnZhbGlkIGlkZW50aXR5IGNvbmZpZ3VyYXRpb24uJykgZnJvbSBOb25lCiAgICBpZiBub3QgcmUuZnVsbG1hdGNoKHInW2EtejAtOS1dK1wuW2EtejAtOV0rXC5jbG91ZGFwcFwuYXp1cmVcLmNvbScsY29uZmlnLmdldCgnaG9zdG5hbWUnLCcnKSk6cmFpc2UgVmFsdWVFcnJvcignSW52YWxpZCBwdWJsaWMgaG9zdG5hbWUuJykKICAgIGlmIG5vdCByZS5mdWxsbWF0Y2gocidbYS16MC05LV17MywyNH0nLGNvbmZpZy5nZXQoJ3ZhdWx0TmFtZScsJycpKTpyYWlzZSBWYWx1ZUVycm9yKCdJbnZhbGlkIHZhdWx0IG5hbWUuJykKICAgIGZvciBuYW1lIGluICgnYXBwSW1hZ2UnLCdwcm94eUltYWdlJywnY2FkZHlJbWFnZScpOgogICAgICAgIGlmIG5vdCByZS5mdWxsbWF0Y2gocidbYS16MC05Li9fLV0rQHNoYTI1NjpbMC05YS1mXXs2NH0nLGNvbmZpZy5nZXQobmFtZSwnJykpOnJhaXNlIFZhbHVlRXJyb3IoJ0FsbCBpbWFnZXMgcmVxdWlyZSBpbW11dGFibGUgcmVnaXN0cnkgZGlnZXN0cy4nKQogICAgaWYgbm90IHJlLmZ1bGxtYXRjaChyJ1thLXowLTldezMsMjR9Jyxjb25maWcuZ2V0KCdzdG9yYWdlQWNjb3VudCcsJycpKTpyYWlzZSBWYWx1ZUVycm9yKCdJbnZhbGlkIGJhY2t1cCBhY2NvdW50LicpCgoKZGVmIG1vdW50X2RhdGEoKToKICAgIGRldmljZT1QYXRoKCcvZGV2L2Rpc2svYXp1cmUvc2NzaTEvbHVuMCcpCiAgICBmb3IgXyBpbiByYW5nZSg2MCk6CiAgICAgICAgaWYgZGV2aWNlLmV4aXN0cygpOmJyZWFrCiAgICAgICAgdGltZS5zbGVlcCgyKQogICAgaWYgbm90IGRldmljZS5leGlzdHMoKTpyYWlzZSBSdW50aW1lRXJyb3IoJ1RoZSBkZWRpY2F0ZWQgTFVOIDAgZGF0YSBkaXNrIHdhcyBub3QgZm91bmQuJykKICAgIERBVEEubWtkaXIocGFyZW50cz1UcnVlLGV4aXN0X29rPVRydWUpCiAgICByZXN1bHQ9c3VicHJvY2Vzcy5ydW4oWydibGtpZCcsJy1vJywndmFsdWUnLCctcycsJ1RZUEUnLHN0cihkZXZpY2UpXSxjYXB0dXJlX291dHB1dD1UcnVlLHRleHQ9VHJ1ZSkKICAgIGlmIHJlc3VsdC5yZXR1cm5jb2RlOgogICAgICAgIHNpZ25hdHVyZXM9c3VicHJvY2Vzcy5ydW4oWyd3aXBlZnMnLCctLW5vLWFjdCcsJy0tbm9oZWFkaW5ncycsJy0tb3V0cHV0JywnVFlQRScsc3RyKGRldmljZSldLGNhcHR1cmVfb3V0cHV0PVRydWUsdGV4dD1UcnVlLGNoZWNrPVRydWUpLnN0ZG91dC5zdHJpcCgpCiAgICAgICAgaWYgc2lnbmF0dXJlczpyYWlzZSBSdW50aW1lRXJyb3IoJ1JlZnVzaW5nIHRvIGZvcm1hdCBhIGRpc2sgY29udGFpbmluZyB1bnJlY29nbml6ZWQgc2lnbmF0dXJlcy4nKQogICAgICAgIGNvbW1hbmQoJ21rZnMuZXh0NCcsJy1MJywnY3Jvc3NsYWtlLWRhdGEnLHN0cihkZXZpY2UpKQogICAgZWxpZiByZXN1bHQuc3Rkb3V0LnN0cmlwKCkhPSdleHQ0JzpyYWlzZSBSdW50aW1lRXJyb3IoJ0V4cGVjdGVkIGFuIGV4dDQgQ3Jvc3NsYWtlIGRhdGEgZGlzay4nKQogICAgdXVpZD1zdWJwcm9jZXNzLnJ1bihbJ2Jsa2lkJywnLW8nLCd2YWx1ZScsJy1zJywnVVVJRCcsc3RyKGRldmljZSldLGNhcHR1cmVfb3V0cHV0PVRydWUsdGV4dD1UcnVlLGNoZWNrPVRydWUpLnN0ZG91dC5zdHJpcCgpCiAgICBmc3RhYj1QYXRoKCcvZXRjL2ZzdGFiJyk7bGluZT0nVVVJRD0nK3V1aWQrJyAvdmFyL2xpYi9jcm9zc2xha2UgZXh0NCBkZWZhdWx0cyxub2ZhaWwgMCAyXG4nCiAgICBpZiBsaW5lIG5vdCBpbiBmc3RhYi5yZWFkX3RleHQoKToKICAgICAgICB3aXRoIGZzdGFiLm9wZW4oJ2EnKSBhcyBzdHJlYW06c3RyZWFtLndyaXRlKGxpbmUpCiAgICBpZiBzdWJwcm9jZXNzLnJ1bihbJ21vdW50cG9pbnQnLCctcScsc3RyKERBVEEpXSkucmV0dXJuY29kZTpjb21tYW5kKCdtb3VudCcsc3RyKERBVEEpKQogICAgZm9yIGRpcmVjdG9yeSBpbiAoJ2RhdGEnLCdjYWRkeS1kYXRhJywnY2FkZHktY29uZmlnJyk6KERBVEEvZGlyZWN0b3J5KS5ta2RpcihleGlzdF9vaz1UcnVlKQogICAgb3MuY2hvd24oREFUQS8nZGF0YScsMTAwMDEsMTAwMDEpOyhEQVRBLydkYXRhJykuY2htb2QoMG83MDApCgoKZGVmIHVuaXQobmFtZSxhcmdzLGFmdGVyPSdkb2NrZXIuc2VydmljZScpOgogICAgZG9ja2VyPScvdXNyL2Jpbi9kb2NrZXInCiAgICB0ZXh0PScnJ1tVbml0XQpEZXNjcmlwdGlvbj1Dcm9zc2xha2Uge25hbWV9CkFmdGVyPXthZnRlcn0KUmVxdWlyZXM9ZG9ja2VyLnNlcnZpY2UKUmVxdWlyZXNNb3VudHNGb3I9L3Zhci9saWIvY3Jvc3NsYWtlCltTZXJ2aWNlXQpSZXN0YXJ0PWFsd2F5cwpSZXN0YXJ0U2VjPTEwClRpbWVvdXRTdGFydFNlYz02MDAKVGltZW91dFN0b3BTZWM9OTAKRXhlY1N0YXJ0UHJlPS17ZG9ja2VyfSBybSAtZiBjcm9zc2xha2Ute25hbWV9CkV4ZWNTdGFydD17ZG9ja2VyfSBydW4gLS1ybSAtLW5hbWUgY3Jvc3NsYWtlLXtuYW1lfSB7YXJnc30KRXhlY1N0b3A9e2RvY2tlcn0gc3RvcCAtdCA2MCBjcm9zc2xha2Ute25hbWV9CltJbnN0YWxsXQpXYW50ZWRCeT1tdWx0aS11c2VyLnRhcmdldAonJycuZm9ybWF0KG5hbWU9bmFtZSxhZnRlcj1hZnRlcixkb2NrZXI9ZG9ja2VyLGFyZ3M9YXJncykKICAgIHdyaXRlKCcvZXRjL3N5c3RlbWQvc3lzdGVtL2Nyb3NzbGFrZS0nK25hbWUrJy5zZXJ2aWNlJyx0ZXh0LDBvNjQ0KQoKCmRlZiBib290c3RyYXAoY29uZmlnKToKICAgIHZhbGlkYXRlKGNvbmZpZyk7bW91bnRfZGF0YSgpCiAgICBjb21tYW5kKCdkb2NrZXInLCduZXR3b3JrJywnaW5zcGVjdCcsJ2Nyb3NzbGFrZScpIGlmIHN1YnByb2Nlc3MucnVuKFsnZG9ja2VyJywnbmV0d29yaycsJ2luc3BlY3QnLCdjcm9zc2xha2UnXSxzdGRvdXQ9c3VicHJvY2Vzcy5ERVZOVUxMLHN0ZGVycj1zdWJwcm9jZXNzLkRFVk5VTEwpLnJldHVybmNvZGU9PTAgZWxzZSBjb21tYW5kKCdkb2NrZXInLCduZXR3b3JrJywnY3JlYXRlJywnY3Jvc3NsYWtlJykKICAgIGZvciBmaWVsZCBpbiAoJ2FwcEltYWdlJywncHJveHlJbWFnZScsJ2NhZGR5SW1hZ2UnKTpjb21tYW5kKCdkb2NrZXInLCdwdWxsJyxjb25maWdbZmllbGRdKQogICAgIyBQZXJzaXN0IGNvb2tpZS9zaWduaW5nIGJvdW5kYXJ5IGFjcm9zcyBhcHBsaWNhdGlvbi9jb250YWluZXIgcmVzdGFydHMuCiAgICB0b2tlbl9maWxlPVJPT1QvJ3Byb3h5LXRva2VuJwogICAgaWYgbm90IHRva2VuX2ZpbGUuZXhpc3RzKCk6d3JpdGUodG9rZW5fZmlsZSxzZWNyZXRzLnRva2VuX2hleCg0OCkpCiAgICBjb29raWVfZmlsZT1ST09ULydjb29raWUtc2VjcmV0JwogICAgaWYgbm90IGNvb2tpZV9maWxlLmV4aXN0cygpOndyaXRlKGNvb2tpZV9maWxlLGJhc2U2NC51cmxzYWZlX2I2NGVuY29kZShzZWNyZXRzLnRva2VuX2J5dGVzKDMyKSkuZGVjb2RlKCkpCiAgICBwcm94eV90b2tlbj10b2tlbl9maWxlLnJlYWRfdGV4dCgpLnN0cmlwKCk7Y2xpZW50X3NlY3JldD12YXVsdF9zZWNyZXQoY29uZmlnWyd2YXVsdE5hbWUnXSwnZW50cmEtY2xpZW50LXNlY3JldCcpCiAgICBpZiAnXG4nIGluIGNsaWVudF9zZWNyZXQgb3IgJ1xyJyBpbiBjbGllbnRfc2VjcmV0OnJhaXNlIFZhbHVlRXJyb3IoJ1VuZXhwZWN0ZWQgY2xpZW50LXNlY3JldCBmb3JtYXQuJykKICAgIHdyaXRlKFJPT1QvJ2FwcC5lbnYnLCdcbicuam9pbihbJ0NST1NTTEFLRV9IT1NUSU5HX01PREU9YXp1cmUtYXBwbGlhbmNlJywnQ1JPU1NMQUtFX1BVQkxJQ19PUklHSU49aHR0cHM6Ly8nK2NvbmZpZ1snaG9zdG5hbWUnXSwnQ1JPU1NMQUtFX1BST1hZX1RPS0VOPScrcHJveHlfdG9rZW4sJ01JR1JBVElPTl9EQl9QQVRIPS9kYXRhL21pZ3JhdGlvbi5zcWxpdGUzJywnSE9NRT0vdG1wJ10pKydcbicpCiAgICB3cml0ZShST09ULydwcm94eS5lbnYnLCdcbicuam9pbihbCiAgICAgICAgJ09BVVRIMl9QUk9YWV9QUk9WSURFUj1lbnRyYS1pZCcsJ09BVVRIMl9QUk9YWV9PSURDX0lTU1VFUl9VUkw9aHR0cHM6Ly9sb2dpbi5taWNyb3NvZnRvbmxpbmUuY29tLycrY29uZmlnWyd0ZW5hbnRJZCddKycvdjIuMCcsCiAgICAgICAgJ09BVVRIMl9QUk9YWV9DTElFTlRfSUQ9Jytjb25maWdbJ2NsaWVudElkJ10sJ09BVVRIMl9QUk9YWV9DTElFTlRfU0VDUkVUPScrY2xpZW50X3NlY3JldCwKICAgICAgICAnT0FVVEgyX1BST1hZX0NPT0tJRV9TRUNSRVQ9Jytjb29raWVfZmlsZS5yZWFkX3RleHQoKS5zdHJpcCgpLCdPQVVUSDJfUFJPWFlfUkVESVJFQ1RfVVJMPWh0dHBzOi8vJytjb25maWdbJ2hvc3RuYW1lJ10rJy9vYXV0aDIvY2FsbGJhY2snLAogICAgICAgICdPQVVUSDJfUFJPWFlfVVBTVFJFQU1TPWh0dHA6Ly9jcm9zc2xha2UtYXBwOjg3NjUvJywnT0FVVEgyX1BST1hZX0hUVFBfQUREUkVTUz0wLjAuMC4wOjQxODAnLAogICAgICAgICdPQVVUSDJfUFJPWFlfRU1BSUxfRE9NQUlOUz0qJywnT0FVVEgyX1BST1hZX0FMTE9XRURfR1JPVVBTPScrY29uZmlnWydvcGVyYXRvckdyb3VwSWQnXSwKICAgICAgICAnT0FVVEgyX1BST1hZX1NDT1BFPW9wZW5pZCBwcm9maWxlIGVtYWlsJywnT0FVVEgyX1BST1hZX1JFVkVSU0VfUFJPWFk9dHJ1ZScsJ09BVVRIMl9QUk9YWV9DT09LSUVfU0VDVVJFPXRydWUnLAogICAgICAgICdPQVVUSDJfUFJPWFlfQ09PS0lFX0hUVFBPTkxZPXRydWUnLCdPQVVUSDJfUFJPWFlfQ09PS0lFX1NBTUVTSVRFPWxheCcsJ09BVVRIMl9QUk9YWV9DT09LSUVfRVhQSVJFPThoJywKICAgICAgICAnT0FVVEgyX1BST1hZX0NPT0tJRV9SRUZSRVNIPTMwbScsJ09BVVRIMl9QUk9YWV9TS0lQX1BST1ZJREVSX0JVVFRPTj10cnVlJywnT0FVVEgyX1BST1hZX1BBU1NfSE9TVF9IRUFERVI9dHJ1ZScsCiAgICAgICAgJ09BVVRIMl9QUk9YWV9SRVFVRVNUX0xPR0dJTkc9ZmFsc2UnLCdPQVVUSDJfUFJPWFlfU1RBTkRBUkRfTE9HR0lORz10cnVlJywnT0FVVEgyX1BST1hZX0FVVEhfTE9HR0lORz1mYWxzZSddKSsnXG4nKQogICAgIyBDYWRkeSBzdXBwbGllcyB0aGUgYm91bmRhcnkgaGVhZGVyIGFmdGVyIHJlbW92aW5nIGFueXRoaW5nIGZyb20gdGhlIGNsaWVudC4KICAgIHdyaXRlKFJPT1QvJ0NhZGR5ZmlsZScsY29uZmlnWydob3N0bmFtZSddKycge1xuIGhlYWRlciBTdHJpY3QtVHJhbnNwb3J0LVNlY3VyaXR5ICJtYXgtYWdlPTMxNTM2MDAwIlxuIHJlcXVlc3RfYm9keSB7XG4gIG1heF9zaXplIDI2TUJcbiB9XG4gcmV2ZXJzZV9wcm94eSBjcm9zc2xha2UtcHJveHk6NDE4MCB7XG4gIGhlYWRlcl91cCBYLUNyb3NzbGFrZS1Qcm94eSAnK3Byb3h5X3Rva2VuKydcbiAgaGVhZGVyX3VwIFgtRm9yd2FyZGVkLVByb3RvIGh0dHBzXG4gfVxufVxuJykKICAgIGNvbW1vbj0nLS1uZXR3b3JrIGNyb3NzbGFrZSAtLWNhcC1kcm9wIEFMTCAtLXNlY3VyaXR5LW9wdCBuby1uZXctcHJpdmlsZWdlcyAtLXBpZHMtbGltaXQgMjU2IC0tcmVhZC1vbmx5IC0tbG9nLW9wdCBtYXgtc2l6ZT0xMG0gLS1sb2ctb3B0IG1heC1maWxlPTMgJwogICAgdW5pdCgnYXBwJyxjb21tb24rJy0tbWVtb3J5IDNnIC0tY3B1cyAyIC0tdG1wZnMgL3RtcDpydyxleGVjLG5vc3VpZCxub2RldixzaXplPTUzNjg3MDkxMiAtLWVudi1maWxlIC9ldGMvY3Jvc3NsYWtlL2FwcC5lbnYgLXYgL3Zhci9saWIvY3Jvc3NsYWtlL2RhdGE6L2RhdGEgJytjb25maWdbJ2FwcEltYWdlJ10pCiAgICB1bml0KCdwcm94eScsY29tbW9uKyctLW1lbW9yeSAyNTZtIC0tdG1wZnMgL3RtcDpydyxub3N1aWQsbm9kZXYsc2l6ZT0xNjc3NzIxNiAtLWVudi1maWxlIC9ldGMvY3Jvc3NsYWtlL3Byb3h5LmVudiAnK2NvbmZpZ1sncHJveHlJbWFnZSddLGFmdGVyPSdkb2NrZXIuc2VydmljZSBjcm9zc2xha2UtYXBwLnNlcnZpY2UnKQogICAgdW5pdCgnaHR0cHMnLGNvbW1vbisnLS1tZW1vcnkgMjU2bSAtLWNhcC1hZGQgTkVUX0JJTkRfU0VSVklDRSAtcCA4MDo4MCAtcCA0NDM6NDQzIC12IC9ldGMvY3Jvc3NsYWtlL0NhZGR5ZmlsZTovZXRjL2NhZGR5L0NhZGR5ZmlsZTpybyAtdiAvdmFyL2xpYi9jcm9zc2xha2UvY2FkZHktZGF0YTovZGF0YSAtdiAvdmFyL2xpYi9jcm9zc2xha2UvY2FkZHktY29uZmlnOi9jb25maWcgJytjb25maWdbJ2NhZGR5SW1hZ2UnXSxhZnRlcj0nZG9ja2VyLnNlcnZpY2UgY3Jvc3NsYWtlLXByb3h5LnNlcnZpY2UnKQogICAgd3JpdGUoJy9ldGMvc3lzdGVtZC9zeXN0ZW0vY3Jvc3NsYWtlLWJhY2t1cC5zZXJ2aWNlJywnJydbVW5pdF0KRGVzY3JpcHRpb249Q3Jvc3NsYWtlIG9ubGluZSBkYXRhYmFzZSBiYWNrdXAgdG8gcHJpdmF0ZSBBenVyZSBCbG9iCkFmdGVyPWNyb3NzbGFrZS1hcHAuc2VydmljZQpSZXF1aXJlc01vdW50c0Zvcj0vdmFyL2xpYi9jcm9zc2xha2UKW1NlcnZpY2VdClR5cGU9b25lc2hvdApVTWFzaz0wMDc3CkV4ZWNTdGFydD0vdXNyL2Jpbi9weXRob24zIC9ldGMvY3Jvc3NsYWtlL2JhY2t1cC5weQonJycsMG82NDQpCiAgICB3cml0ZSgnL2V0Yy9zeXN0ZW1kL3N5c3RlbS9jcm9zc2xha2UtYmFja3VwLnRpbWVyJywnJydbVW5pdF0KRGVzY3JpcHRpb249RGFpbHkgQ3Jvc3NsYWtlIGRhdGFiYXNlIGJhY2t1cApbVGltZXJdCk9uQ2FsZW5kYXI9Ki0qLSogMDM6MDA6MDAgVVRDClBlcnNpc3RlbnQ9dHJ1ZQpSYW5kb21pemVkRGVsYXlTZWM9NjAwCltJbnN0YWxsXQpXYW50ZWRCeT10aW1lcnMudGFyZ2V0CicnJywwbzY0NCkKICAgIGNvbW1hbmQoJ3N5c3RlbWN0bCcsJ2RhZW1vbi1yZWxvYWQnKQogICAgZm9yIG5hbWUgaW4gKCdhcHAnLCdwcm94eScsJ2h0dHBzJyk6CiAgICAgICAgY29tbWFuZCgnc3lzdGVtY3RsJywnZW5hYmxlJywnY3Jvc3NsYWtlLScrbmFtZSsnLnNlcnZpY2UnKQogICAgICAgIGNvbW1hbmQoJ3N5c3RlbWN0bCcsJ3Jlc3RhcnQnLCdjcm9zc2xha2UtJytuYW1lKycuc2VydmljZScpCiAgICBjb21tYW5kKCdzeXN0ZW1jdGwnLCdlbmFibGUnLCctLW5vdycsJ2Nyb3NzbGFrZS1iYWNrdXAudGltZXInKQogICAgIyBPbmx5IGluc3BlY3QgdGhlIHByaXZhdGUgY29udGFpbmVyIG5ldHdvcmssIG5ldmVyIGJ5cGFzcyBwdWJsaWMgT0lEQy4KICAgIGZvciBhdHRlbXB0IGluIHJhbmdlKDYwKToKICAgICAgICBjaGVjaz1zdWJwcm9jZXNzLnJ1bihbJ2RvY2tlcicsJ2V4ZWMnLCdjcm9zc2xha2UtYXBwJywncHl0aG9uMycsJy1jJywKICAgICAgICAgICAgJ2ltcG9ydCBvcyx1cmxsaWIucmVxdWVzdDsgcj11cmxsaWIucmVxdWVzdC5SZXF1ZXN0KCJodHRwOi8vMTI3LjAuMC4xOjg3NjUvYXBpL2hlYWx0aCIsaGVhZGVycz17Ikhvc3QiOm9zLmVudmlyb25bIkNST1NTTEFLRV9QVUJMSUNfT1JJR0lOIl0uc3BsaXQoIi8vIilbMV0sIlgtRm9yd2FyZGVkLVByb3RvIjoiaHR0cHMiLCJYLUNyb3NzbGFrZS1Qcm94eSI6b3MuZW52aXJvblsiQ1JPU1NMQUtFX1BST1hZX1RPS0VOIl19KTsgdXJsbGliLnJlcXVlc3QudXJsb3BlbihyLHRpbWVvdXQ9MTApLmNsb3NlKCknXSxzdGRvdXQ9c3VicHJvY2Vzcy5ERVZOVUxMLHN0ZGVycj1zdWJwcm9jZXNzLkRFVk5VTEwpCiAgICAgICAgaWYgY2hlY2sucmV0dXJuY29kZT09MDpicmVhawogICAgICAgIGlmIGF0dGVtcHQ9PTU5OnJhaXNlIFJ1bnRpbWVFcnJvcignUHJpdmF0ZSBhcHBsaWNhdGlvbiByZWFkaW5lc3MgZmFpbGVkLicpCiAgICAgICAgdGltZS5zbGVlcCg1KQogICAgcHJpbnQoJ0Nyb3NzbGFrZSBwcml2YXRlIHJ1bnRpbWUgc3RhcnRlZC4gUHVibGljIEhUVFBTLCBFbnRyYSBzaWduLWluIGFuZCBiYWNrdXAgcmVzdG9yZSBtdXN0IHBhc3MgYWNjZXB0YW5jZSB0ZXN0cy4nKQoKaWYgX19uYW1lX189PSdfX21haW5fXyc6CiAgICB0cnk6Ym9vdHN0cmFwKGpzb24ubG9hZHMoKFJPT1QvJ2NvbmZpZy5qc29uJykucmVhZF90ZXh0KCkpKQogICAgZXhjZXB0IEV4Y2VwdGlvbiBhcyBleGM6CiAgICAgICAgIyBQcm92aXNpb25pbmcgbG9ncyBtdXN0IG5vdCByZWNlaXZlIGNsb3VkIHJlc3BvbnNlcyBvciBzZWNyZXQgdmFsdWVzLgogICAgICAgIHByaW50KCdDcm9zc2xha2UgYm9vdHN0cmFwIGZhaWxlZCAoJyt0eXBlKGV4YykuX19uYW1lX18rJykuIENoZWNrIHNlcnZpY2Ugc3RhdHVzIGFuZCB0aGUgZGVwbG95bWVudCBydW5ib29rLicpCiAgICAgICAgcmFpc2UgU3lzdGVtRXhpdCgxKQo=\n  - path: /etc/crosslake/backup.py\n    permissions: \"0600\"\n    owner: root:root\n    encoding: b64\n    content: IiIiT25saW5lIFNRTGl0ZSBzbmFwc2hvdCB0byBwcml2YXRlIEJsb2IgU3RvcmFnZSB1c2luZyB0aGUgVk0gaWRlbnRpdHkuIiIiCmltcG9ydCBkYXRldGltZQppbXBvcnQganNvbgpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKaW1wb3J0IHNxbGl0ZTMKaW1wb3J0IHRlbXBmaWxlCmltcG9ydCB1cmxsaWIucmVxdWVzdAppbXBvcnQgdXJsbGliLnBhcnNlCgoKZGVmIHRva2VuKHJlc291cmNlKToKICAgIHJlcT11cmxsaWIucmVxdWVzdC5SZXF1ZXN0KCdodHRwOi8vMTY5LjI1NC4xNjkuMjU0L21ldGFkYXRhL2lkZW50aXR5L29hdXRoMi90b2tlbj9hcGktdmVyc2lvbj0yMDE4LTAyLTAxJnJlc291cmNlPScrdXJsbGliLnBhcnNlLnF1b3RlKHJlc291cmNlLHNhZmU9JycpLGhlYWRlcnM9eydNZXRhZGF0YSc6J3RydWUnfSkKICAgIHdpdGggdXJsbGliLnJlcXVlc3QudXJsb3BlbihyZXEsdGltZW91dD0xNSkgYXMgcmVzcG9uc2U6cmV0dXJuIGpzb24ubG9hZChyZXNwb25zZSlbJ2FjY2Vzc190b2tlbiddCgoKZGVmIGJhY2t1cChjb25maWcsc291cmNlPVBhdGgoJy92YXIvbGliL2Nyb3NzbGFrZS9kYXRhL21pZ3JhdGlvbi5zcWxpdGUzJykpOgogICAgaWYgbm90IHNvdXJjZS5pc19maWxlKCk6cmFpc2UgUnVudGltZUVycm9yKCdObyBtaWdyYXRpb24gZGF0YWJhc2UgaXMgYXZhaWxhYmxlIHRvIGJhY2sgdXAuJykKICAgIHdpdGggdGVtcGZpbGUuVGVtcG9yYXJ5RGlyZWN0b3J5KHByZWZpeD0nY3Jvc3NsYWtlLWJhY2t1cC0nKSBhcyBkaXJlY3Rvcnk6CiAgICAgICAgdGFyZ2V0PVBhdGgoZGlyZWN0b3J5KS8nbWlncmF0aW9uLnNxbGl0ZTMnCiAgICAgICAgd2l0aCBzcWxpdGUzLmNvbm5lY3QoJ2ZpbGU6JytzdHIoc291cmNlKSsnP21vZGU9cm8nLHVyaT1UcnVlKSBhcyBkYixzcWxpdGUzLmNvbm5lY3QodGFyZ2V0KSBhcyBzbmFwc2hvdDpkYi5iYWNrdXAoc25hcHNob3QpCiAgICAgICAgd2l0aCBzcWxpdGUzLmNvbm5lY3QodGFyZ2V0KSBhcyBkYjoKICAgICAgICAgICAgaWYgZGIuZXhlY3V0ZSgnUFJBR01BIGludGVncml0eV9jaGVjaycpLmZldGNob25lKClbMF0hPSdvayc6cmFpc2UgUnVudGltZUVycm9yKCdCYWNrdXAgaW50ZWdyaXR5IGNoZWNrIGZhaWxlZC4nKQogICAgICAgIHN0YW1wPWRhdGV0aW1lLmRhdGV0aW1lLm5vdyhkYXRldGltZS50aW1lem9uZS51dGMpLnN0cmZ0aW1lKCclWSVtJWRUJUglTSVTJWZaJykKICAgICAgICByZXF1ZXN0PXVybGxpYi5yZXF1ZXN0LlJlcXVlc3QoJ2h0dHBzOi8vJytjb25maWdbJ3N0b3JhZ2VBY2NvdW50J10rJy5ibG9iLmNvcmUud2luZG93cy5uZXQvYmFja3Vwcy8nK3N0YW1wKycuc3FsaXRlMycsZGF0YT10YXJnZXQucmVhZF9ieXRlcygpLG1ldGhvZD0nUFVUJyxoZWFkZXJzPXsKICAgICAgICAgICAgJ0F1dGhvcml6YXRpb24nOidCZWFyZXIgJyt0b2tlbignaHR0cHM6Ly9zdG9yYWdlLmF6dXJlLmNvbS8nKSwneC1tcy12ZXJzaW9uJzonMjAyMy0xMS0wMycsJ3gtbXMtYmxvYi10eXBlJzonQmxvY2tCbG9iJywnQ29udGVudC1UeXBlJzonYXBwbGljYXRpb24vb2N0ZXQtc3RyZWFtJ30pCiAgICAgICAgd2l0aCB1cmxsaWIucmVxdWVzdC51cmxvcGVuKHJlcXVlc3QsdGltZW91dD0xMjApIGFzIHJlc3BvbnNlOgogICAgICAgICAgICBpZiByZXNwb25zZS5zdGF0dXMhPTIwMTpyYWlzZSBSdW50aW1lRXJyb3IoJ0Jsb2IgYmFja3VwIHVwbG9hZCBmYWlsZWQuJykKICAgIHByaW50KCdDcm9zc2xha2UgZGF0YWJhc2UgYmFja3VwIGNvbXBsZXRlZC4nKQoKaWYgX19uYW1lX189PSdfX21haW5fXyc6YmFja3VwKGpzb24ubG9hZHMoUGF0aCgnL2V0Yy9jcm9zc2xha2UvY29uZmlnLmpzb24nKS5yZWFkX3RleHQoKSkpCg==\n  - path: /etc/crosslake/restore.py\n    permissions: \"0600\"\n    owner: root:root\n    encoding: b64\n    content: IiIiUmVzdG9yZSBhIGRvd25sb2FkZWQgQ3Jvc3NsYWtlIGJhY2t1cCB3aGlsZSBpdHMgYXBwIGNvbnRhaW5lciBpcyBzdG9wcGVkLgoKUnVuIGFzIHJvb3QgdGhyb3VnaCB0aGUgY3VzdG9tZXItY29udHJvbGxlZCBWTSBhZG1pbmlzdHJhdGlvbiBjaGFubmVsLgoiIiIKaW1wb3J0IGFyZ3BhcnNlCmltcG9ydCBvcwpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKaW1wb3J0IHNodXRpbAppbXBvcnQgc3FsaXRlMwppbXBvcnQgc3VicHJvY2VzcwppbXBvcnQgdGVtcGZpbGUKCgpkZWYgcmVzdG9yZShzb3VyY2UsZGVzdGluYXRpb249UGF0aCgnL3Zhci9saWIvY3Jvc3NsYWtlL2RhdGEvbWlncmF0aW9uLnNxbGl0ZTMnKSk6CiAgICBzb3VyY2U9UGF0aChzb3VyY2UpLnJlc29sdmUoKQogICAgaWYgbm90IHNvdXJjZS5pc19maWxlKCk6cmFpc2UgVmFsdWVFcnJvcignU2VsZWN0IGEgZG93bmxvYWRlZCBiYWNrdXAgZmlsZS4nKQogICAgd2l0aCBzcWxpdGUzLmNvbm5lY3QoJ2ZpbGU6JytzdHIoc291cmNlKSsnP21vZGU9cm8nLHVyaT1UcnVlKSBhcyBkYjoKICAgICAgICBpZiBkYi5leGVjdXRlKCdQUkFHTUEgaW50ZWdyaXR5X2NoZWNrJykuZmV0Y2hvbmUoKVswXSE9J29rJzpyYWlzZSBWYWx1ZUVycm9yKCdCYWNrdXAgZmFpbGVkIGludGVncml0eSB2YWxpZGF0aW9uLicpCiAgICAgICAgaWYgbm90IHsncnVucycsJ3NvdXJjZXMnLCdldmVudHMnfSA8PSB7cm93WzBdIGZvciByb3cgaW4gZGIuZXhlY3V0ZSgiU0VMRUNUIG5hbWUgRlJPTSBzcWxpdGVfbWFzdGVyIFdIRVJFIHR5cGU9J3RhYmxlJyIpfTpyYWlzZSBWYWx1ZUVycm9yKCdUaGlzIGlzIG5vdCBhIENyb3NzbGFrZSBkYXRhYmFzZS4nKQogICAgc3VicHJvY2Vzcy5ydW4oWydzeXN0ZW1jdGwnLCdzdG9wJywnY3Jvc3NsYWtlLWFwcC5zZXJ2aWNlJ10sY2hlY2s9VHJ1ZSkKICAgIHRyeToKICAgICAgICAjIEtlZXAgYSBwcmUtcmVzdG9yZSBzbmFwc2hvdCBmb3Igcm9sbGJhY2suIE5ldmVyIGRlbGV0ZSB0aGUgb25seSBjb3B5LgogICAgICAgIHdpdGggdGVtcGZpbGUuTmFtZWRUZW1wb3JhcnlGaWxlKGRpcj1kZXN0aW5hdGlvbi5wYXJlbnQscHJlZml4PSdyZXN0b3JlLScsZGVsZXRlPUZhbHNlKSBhcyB0ZW1wOnN0YWdlZD1QYXRoKHRlbXAubmFtZSkKICAgICAgICB0cnk6CiAgICAgICAgICAgIHNodXRpbC5jb3B5ZmlsZShzb3VyY2Usc3RhZ2VkKTtvcy5jaG93bihzdGFnZWQsMTAwMDEsMTAwMDEpO3N0YWdlZC5jaG1vZCgwbzYwMCkKICAgICAgICAgICAgaWYgZGVzdGluYXRpb24uZXhpc3RzKCk6CiAgICAgICAgICAgICAgICByb2xsYmFjaz1kZXN0aW5hdGlvbi53aXRoX3N1ZmZpeCgnLmJlZm9yZS1yZXN0b3JlLnNxbGl0ZTMnKQogICAgICAgICAgICAgICAgd2l0aCBzcWxpdGUzLmNvbm5lY3QoZGVzdGluYXRpb24pIGFzIG9sZCxzcWxpdGUzLmNvbm5lY3Qocm9sbGJhY2spIGFzIHNuYXBzaG90Om9sZC5iYWNrdXAoc25hcHNob3QpCiAgICAgICAgICAgICAgICByb2xsYmFjay5jaG1vZCgwbzYwMCkKICAgICAgICAgICAgZm9yIHN1ZmZpeCBpbiAoJy13YWwnLCctc2htJyk6UGF0aChzdHIoZGVzdGluYXRpb24pK3N1ZmZpeCkudW5saW5rKG1pc3Npbmdfb2s9VHJ1ZSkKICAgICAgICAgICAgb3MucmVwbGFjZShzdGFnZWQsZGVzdGluYXRpb24pCiAgICAgICAgZmluYWxseTpzdGFnZWQudW5saW5rKG1pc3Npbmdfb2s9VHJ1ZSkKICAgIGZpbmFsbHk6c3VicHJvY2Vzcy5ydW4oWydzeXN0ZW1jdGwnLCdzdGFydCcsJ2Nyb3NzbGFrZS1hcHAuc2VydmljZSddLGNoZWNrPVRydWUpCgppZiBfX25hbWVfXz09J19fbWFpbl9fJzoKICAgIHA9YXJncGFyc2UuQXJndW1lbnRQYXJzZXIoKTtwLmFkZF9hcmd1bWVudCgnYmFja3VwX2ZpbGUnKTthPXAucGFyc2VfYXJncygpO3Jlc3RvcmUoYS5iYWNrdXBfZmlsZSkK\n  - path: /etc/crosslake/config.json\n    permissions: \"0600\"\n    owner: root:root\n    encoding: b64\n    content: ', base64(string(variables('config'))), '\n  - path: /etc/systemd/system/crosslake-bootstrap.service\n    permissions: \"0644\"\n    content: |\n      [Unit]\n      Description=Crosslake appliance bootstrap\n      After=network-online.target docker.service\n      Wants=network-online.target\n      Requires=docker.service\n      [Service]\n      Type=oneshot\n      RemainAfterExit=yes\n      TimeoutStartSec=1800\n      UMask=0077\n      ExecStart=/usr/bin/python3 /etc/crosslake/bootstrap.py\nruncmd:\n  - [systemctl, enable, --now, docker]\n  - [systemctl, daemon-reload]\n')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2025-05-01",
+      "name": "[variables('nsgName')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "HTTPS",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "443",
+              "sourceAddressPrefix": "Internet",
+              "destinationAddressPrefix": "*"
+            }
+          },
+          {
+            "name": "HTTP-Certificate-And-Redirect",
+            "properties": {
+              "priority": 110,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "80",
+              "sourceAddressPrefix": "Internet",
+              "destinationAddressPrefix": "*"
+            }
+          }
+        ]
+      },
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "Crosslake",
+        "publisher": "Saxon",
+        "deploymentVersion": "1.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2025-05-01",
+      "name": "[variables('vnetName')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.42.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "appliance",
+            "properties": {
+              "addressPrefix": "10.42.0.0/24",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+      ],
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "Crosslake",
+        "publisher": "Saxon",
+        "deploymentVersion": "1.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2025-05-01",
+      "name": "[variables('pipName')]",
+      "properties": {
+        "publicIPAllocationMethod": "Static",
+        "publicIPAddressVersion": "IPv4",
+        "dnsSettings": {
+          "domainNameLabel": "[parameters('dnsLabel')]"
+        }
+      },
+      "sku": {
+        "name": "Standard"
+      },
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "Crosslake",
+        "publisher": "Saxon",
+        "deploymentVersion": "1.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2025-05-01",
+      "name": "[variables('nicName')]",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "primary",
+            "properties": {
+              "privateIPAllocationMethod": "Dynamic",
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets',variables('vnetName'),'appliance')]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName'))]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName'))]"
+      ],
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "Crosslake",
+        "publisher": "Saxon",
+        "deploymentVersion": "1.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.Compute/disks",
+      "apiVersion": "2025-01-02",
+      "name": "[variables('dataDiskName')]",
+      "properties": {
+        "creationData": {
+          "createOption": "Empty"
+        },
+        "diskSizeGB": "[parameters('dataDiskSizeGB')]",
+        "networkAccessPolicy": "DenyAll",
+        "publicNetworkAccess": "Disabled"
+      },
+      "sku": {
+        "name": "Premium_LRS"
+      },
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "Crosslake",
+        "publisher": "Saxon",
+        "deploymentVersion": "1.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2025-05-01",
+      "name": "[variables('vaultName')]",
+      "properties": {
+        "tenantId": "[subscription().tenantId]",
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "enableRbacAuthorization": true,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": 90,
+        "enablePurgeProtection": true,
+        "publicNetworkAccess": "Enabled",
+        "accessPolicies": []
+      },
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "Crosslake",
+        "publisher": "Saxon",
+        "deploymentVersion": "1.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2025-05-01",
+      "name": "[concat(variables('vaultName'),'/entra-client-secret')]",
+      "properties": {
+        "value": "[parameters('clientSecret')]"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('vaultName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2025-06-01",
+      "name": "[variables('storageName')]",
+      "properties": {
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true,
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": false,
+        "publicNetworkAccess": "Enabled"
+      },
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2",
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "Crosslake",
+        "publisher": "Saxon",
+        "deploymentVersion": "1.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2025-06-01",
+      "name": "[concat(variables('storageName'),'/default')]",
+      "properties": {
+        "deleteRetentionPolicy": {
+          "enabled": true,
+          "days": 14
+        },
+        "containerDeleteRetentionPolicy": {
+          "enabled": true,
+          "days": 14
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2025-06-01",
+      "name": "[concat(variables('storageName'),'/default/backups')]",
+      "properties": {
+        "publicAccess": "None"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices',variables('storageName'),'default')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/managementPolicies",
+      "apiVersion": "2025-06-01",
+      "name": "[concat(variables('storageName'),'/default')]",
+      "properties": {
+        "policy": {
+          "rules": [
+            {
+              "name": "Crosslake90DayRetention",
+              "enabled": true,
+              "type": "Lifecycle",
+              "definition": {
+                "filters": {
+                  "blobTypes": [
+                    "blockBlob"
+                  ],
+                  "prefixMatch": [
+                    "backups/"
+                  ]
+                },
+                "actions": {
+                  "baseBlob": {
+                    "delete": {
+                      "daysAfterModificationGreaterThan": 90
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2025-04-01",
+      "name": "[variables('vmName')]",
+      "properties": {
+        "hardwareProfile": {
+          "vmSize": "[parameters('vmSize')]"
+        },
+        "securityProfile": {
+          "securityType": "TrustedLaunch",
+          "uefiSettings": {
+            "secureBootEnabled": true,
+            "vTpmEnabled": true
+          }
+        },
+        "osProfile": {
+          "computerName": "crosslake",
+          "adminUsername": "[parameters('adminUsername')]",
+          "customData": "[base64(variables('cloudInit'))]",
+          "linuxConfiguration": {
+            "disablePasswordAuthentication": true,
+            "ssh": {
+              "publicKeys": [
+                {
+                  "path": "[concat('/home/',parameters('adminUsername'),'/.ssh/authorized_keys')]",
+                  "keyData": "[parameters('sshPublicKey')]"
+                }
+              ]
+            },
+            "patchSettings": {
+              "patchMode": "AutomaticByPlatform",
+              "assessmentMode": "AutomaticByPlatform"
+            }
+          }
+        },
+        "storageProfile": {
+          "imageReference": {
+            "publisher": "Canonical",
+            "offer": "ubuntu-24_04-lts",
+            "sku": "server",
+            "version": "latest"
+          },
+          "osDisk": {
+            "createOption": "FromImage",
+            "managedDisk": {
+              "storageAccountType": "Premium_LRS"
+            },
+            "deleteOption": "Delete"
+          },
+          "dataDisks": [
+            {
+              "lun": 0,
+              "name": "[variables('dataDiskName')]",
+              "createOption": "Attach",
+              "managedDisk": {
+                "id": "[resourceId('Microsoft.Compute/disks', variables('dataDiskName'))]"
+              },
+              "deleteOption": "Detach",
+              "caching": "None"
+            }
+          ]
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]"
+            }
+          ]
+        },
+        "diagnosticsProfile": {
+          "bootDiagnostics": {
+            "enabled": true
+          }
+        }
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]",
+        "[resourceId('Microsoft.Compute/disks', variables('dataDiskName'))]"
+      ],
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "Crosslake",
+        "publisher": "Saxon",
+        "deploymentVersion": "1.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id,'crosslake-vault')]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.Compute/virtualMachines',variables('vmName')),'2025-04-01','Full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions','4633458b-17de-408a-b874-0445c86b69e6')]"
+      },
+      "scope": "[resourceId('Microsoft.KeyVault/vaults', variables('vaultName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Compute/virtualMachines', variables('vmName'))]",
+        "[resourceId('Microsoft.KeyVault/vaults', variables('vaultName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id,'crosslake-backup')]",
+      "properties": {
+        "principalId": "[reference(resourceId('Microsoft.Compute/virtualMachines',variables('vmName')),'2025-04-01','Full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions','ba92f5b4-2d11-453d-a403-e96b0029c9fe')]"
+      },
+      "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers',variables('storageName'),'default','backups')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Compute/virtualMachines', variables('vmName'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers',variables('storageName'),'default','backups')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines/extensions",
+      "apiVersion": "2025-04-01",
+      "name": "[concat(variables('vmName'),'/bootstrap')]",
+      "properties": {
+        "publisher": "Microsoft.Azure.Extensions",
+        "type": "CustomScript",
+        "typeHandlerVersion": "2.1",
+        "autoUpgradeMinorVersion": true,
+        "settings": {
+          "commandToExecute": "cloud-init status --wait && systemctl daemon-reload && systemctl start crosslake-bootstrap.service"
+        }
+      },
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Authorization/roleAssignments',guid(resourceGroup().id,'crosslake-vault'))]",
+        "[resourceId('Microsoft.Authorization/roleAssignments',guid(resourceGroup().id,'crosslake-backup'))]",
+        "[resourceId('Microsoft.Compute/virtualMachines', variables('vmName'))]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets',variables('vaultName'),'entra-client-secret')]"
+      ]
+    }
+  ],
+  "outputs": {
+    "applicationUrl": {
+      "type": "string",
+      "value": "[uri(concat('https://',variables('hostname')),'/')]"
+    },
+    "entraRedirectUri": {
+      "type": "string",
+      "value": "[uri(concat('https://',variables('hostname')),'/oauth2/callback')]"
+    },
+    "vmName": {
+      "type": "string",
+      "value": "[variables('vmName')]"
+    },
+    "backupStorageAccount": {
+      "type": "string",
+      "value": "[variables('storageName')]"
+    }
+  }
+}

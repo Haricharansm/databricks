@@ -1,0 +1,73 @@
+name: Azure Marketplace preview package
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: 'Existing public ghcr.io/owner/crosslake@sha256:digest (leave blank to build and publish an image first)'
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  image:
+    if: ${{ inputs.image == '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Test before publishing the image
+        run: python3 -m unittest discover -s tests -v
+      - name: Build, smoke check and publish commit-tagged image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/crosslake:${GITHUB_SHA}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --platform linux/amd64 --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE" .
+          docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m -e HOME=/tmp -v "$PWD/azure/runtime/smoke.py:/smoke.py:ro" "$IMAGE" python3 /smoke.py
+          mkdir -p scan
+          SCANNER="aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/scan:/scan" "$SCANNER" image --format cyclonedx --output /scan/sbom.json "$IMAGE"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/scan:/scan" "$SCANNER" image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --format json --output /scan/image-vulnerabilities.json "$IMAGE"
+          docker push "$IMAGE"
+          DIGEST=$(docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}')
+          printf 'Published `%s`.\n\nSet the package visibility to Public in GitHub Packages. Then run this workflow again with that digest in the image field.\n' "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: crosslake-image-security-evidence
+          path: scan/
+          retention-days: 30
+  package:
+    if: ${{ inputs.image != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Validate image reference, templates and regression suite
+        env:
+          RELEASE_IMAGE: ${{ inputs.image }}
+        run: |
+          python azure/marketplace/verify_public_image.py "$RELEASE_IMAGE"
+          python -m unittest discover -s tests -v
+          python azure/marketplace/package.py --image "$RELEASE_IMAGE" --output dist/crosslake-azure-managed-app-1.0.0.zip
+      - name: Run Microsoft ARM Template Toolkit
+        shell: pwsh
+        run: |
+          git clone https://github.com/Azure/arm-ttk.git "$env:RUNNER_TEMP/arm-ttk"
+          Import-Module "$env:RUNNER_TEMP/arm-ttk/arm-ttk/arm-ttk.psd1"
+          Expand-Archive dist/crosslake-azure-managed-app-1.0.0.zip "$env:RUNNER_TEMP/package"
+          $results = Test-AzTemplate -TemplatePath "$env:RUNNER_TEMP/package"
+          $results | Select-Object Name, Passed, Errors | ConvertTo-Json -Depth 5 | Out-File dist/arm-ttk-results.json
+          if ($results | Where-Object { -not $_.Passed }) { throw 'ARM template checks failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: crosslake-marketplace-preview-1.0.0
+          path: dist/
+          retention-days: 30

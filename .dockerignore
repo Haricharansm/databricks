@@ -1,0 +1,15 @@
+.git
+.github
+.data
+.env
+*.zip
+*.sqlite3*
+*.log
+__pycache__
+**/__pycache__
+engine
+.venv
+tests
+azure
+dist
+scan

@@ -671,3 +671,17 @@ References: [Notebook activity](https://learn.microsoft.com/en-us/fabric/data-fa
 [notebook authoring/import](https://learn.microsoft.com/en-us/fabric/data-engineering/author-execute-notebook),
 [NotebookUtils](https://learn.microsoft.com/en-us/fabric/data-engineering/notebook-utilities),
 [pipeline REST API](https://learn.microsoft.com/en-us/fabric/data-factory/pipeline-rest-api).
+
+
+## Azure Marketplace recurring managed-service deployment (engineering preview)
+
+See [the Azure Marketplace build and acceptance runbook](azure/marketplace/README.md).
+The new package generator puts `mainTemplate.json` and `createUiDefinition.json`
+at the ZIP root; the repository ZIP is not a Marketplace deployment package. The
+customer-subscription appliance adds Entra/group authentication through a private
+proxy, HTTPS, a persistent managed disk, Key Vault and identity-based Blob backups.
+The release workflow builds an image and a preview ZIP. A public approved image,
+Azure installation/recovery testing, commercial setup and Microsoft certification
+are still required. This is not a certified offer, perpetual licence implementation
+or completed Marketplace billing integration. The selected commercial model is a
+recurring management fee, subject to Microsoft's Azure Application pricing rules.

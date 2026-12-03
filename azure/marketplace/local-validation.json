@@ -1,0 +1,24 @@
+{
+  "recorded_date": "2026-12-03",
+  "technical_version": "1.0.0",
+  "local_regression_tests": {
+    "run": 231,
+    "skipped": 2,
+    "result": "passed"
+  },
+  "arm_template_toolkit": {
+    "checks": 49,
+    "result": "passed"
+  },
+  "container_image_build": "passed",
+  "actual_sql_conversion_in_readonly_container": "passed",
+  "actual_ssis_conversion_in_readonly_container": "passed",
+  "restart_persistence": "passed",
+  "caddy_configuration": "passed",
+  "sqlite_backup_and_restore": "passed_with_mocked_cloud_upload_and_service_control",
+  "entra_signin_in_customer_tenant": "not_tested",
+  "azure_arm_deployment": "not_tested",
+  "azure_backup_upload_restore": "not_tested",
+  "registry_publication_and_vulnerability_scan": "pending_release_workflow",
+  "marketplace_purchase_billing_certification": "not_tested"
+}

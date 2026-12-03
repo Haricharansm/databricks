@@ -1,0 +1,112 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/0.1.2-preview/CreateUIDefinition.MultiVm.json#",
+  "handler": "Microsoft.Azure.CreateUIDef",
+  "version": "0.1.2-preview",
+  "parameters": {
+    "config": {
+      "isWizard": true,
+      "basics": {
+        "location": {
+          "resourceTypes": [
+            "Microsoft.Compute/virtualMachines",
+            "Microsoft.KeyVault/vaults",
+            "Microsoft.Storage/storageAccounts"
+          ]
+        }
+      }
+    },
+    "basics": [],
+    "steps": [
+      {
+        "name": "crosslake",
+        "label": "Crosslake deployment",
+        "elements": [
+          {
+            "name": "dnsLabel",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Crosslake DNS label",
+            "toolTip": "Endpoint: https://<label>.<region>.cloudapp.azure.com. Configure this exact OAuth redirect URI before deployment.",
+            "constraints": {
+              "required": true,
+              "regex": "^[a-z][a-z0-9-]{1,43}[a-z0-9]$",
+              "validationMessage": "Enter a valid Crosslake DNS label."
+            },
+            "visible": true
+          },
+          {
+            "name": "appImage",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Publisher-provided immutable image",
+            "toolTip": "Use only the Saxon-approved public linux/amd64 release image digest.",
+            "constraints": {
+              "required": true,
+              "regex": "^[a-z0-9./_-]+@sha256:[a-f0-9]{64}$",
+              "validationMessage": "Enter a valid Publisher-provided immutable image."
+            },
+            "visible": true
+          },
+          {
+            "name": "clientId",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Entra application client ID",
+            "toolTip": "A customer-owned single-tenant confidential web app registration.",
+            "constraints": {
+              "required": true,
+              "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "validationMessage": "Enter a valid Entra application client ID."
+            },
+            "visible": true
+          },
+          {
+            "name": "clientSecret",
+            "type": "Microsoft.Common.PasswordBox",
+            "label": {
+              "password": "Entra client secret",
+              "confirmPassword": "Confirm Entra client secret"
+            },
+            "toolTip": "Stored in Key Vault; never returned as a template output.",
+            "constraints": {
+              "required": true
+            },
+            "options": {
+              "hideConfirmation": false
+            }
+          },
+          {
+            "name": "operatorGroupId",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Crosslake operator group ID",
+            "toolTip": "Members can operate all migrations and shared workspace credentials. Configure security-group claims in ID tokens (up to 200 groups).",
+            "constraints": {
+              "required": true,
+              "regex": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+              "validationMessage": "Enter a valid Crosslake operator group ID."
+            },
+            "visible": true
+          },
+          {
+            "name": "sshPublicKey",
+            "type": "Microsoft.Common.TextBox",
+            "label": "Customer SSH public key",
+            "toolTip": "No public SSH port is opened. Administrative recovery uses customer-controlled Azure VM Run Command.",
+            "constraints": {
+              "required": true,
+              "regex": "^ssh-(rsa|ed25519) .+$",
+              "validationMessage": "Enter a valid Customer SSH public key."
+            },
+            "visible": true
+          }
+        ]
+      }
+    ],
+    "outputs": {
+      "location": "[location()]",
+      "dnsLabel": "[steps('crosslake').dnsLabel]",
+      "appImage": "[steps('crosslake').appImage]",
+      "clientId": "[steps('crosslake').clientId]",
+      "clientSecret": "[steps('crosslake').clientSecret]",
+      "operatorGroupId": "[steps('crosslake').operatorGroupId]",
+      "sshPublicKey": "[steps('crosslake').sshPublicKey]"
+    }
+  }
+}
